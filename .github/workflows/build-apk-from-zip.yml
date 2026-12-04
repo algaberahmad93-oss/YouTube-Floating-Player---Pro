@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'YouTube-Floating-Player-Pro.zip'
+      - '*.zip'
       - '.github/workflows/build-apk-from-zip.yml'
+      - '.github/workflows/build-apk-from-zip-UPDATED.yml'
 
 permissions:
   contents: read
@@ -14,26 +15,58 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Extract project archive on GitHub runner
+      - name: Get repository files
+        uses: actions/checkout@v4
+
+      - name: Find and extract uploaded ZIP
+        id: project
+        shell: bash
         run: |
-          test -f YouTube-Floating-Player-Pro.zip
-          mkdir extracted
-          unzip -q YouTube-Floating-Player-Pro.zip -d extracted
-          test -f extracted/YouTube-Floating-Player-Pro/app/build.gradle
-      - uses: actions/setup-java@v4
+          set -euo pipefail
+          ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | sort | head -n 1)"
+          if [ -z "$ZIP_FILE" ]; then
+            echo 'ERROR: No ZIP file found in the repository root.'
+            echo 'Upload the project ZIP beside the .github folder.'
+            exit 1
+          fi
+          echo "Using archive: $ZIP_FILE"
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
+          APP_GRADLE="$(find extracted -type f -path '*/app/build.gradle' -o -path '*/app/build.gradle.kts' | head -n 1)"
+          if [ -z "$APP_GRADLE" ]; then
+            echo 'ERROR: ZIP extracted, but app/build.gradle was not found.'
+            echo 'The ZIP must contain the Android project, including its app folder.'
+            find extracted -maxdepth 4 -type f | head -n 80
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "$(dirname "$APP_GRADLE")")"
+          if [ ! -f "$PROJECT_DIR/settings.gradle" ] && [ ! -f "$PROJECT_DIR/settings.gradle.kts" ]; then
+            echo "ERROR: Gradle settings file not found in $PROJECT_DIR"
+            exit 1
+          fi
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project directory: $PROJECT_DIR"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-      - name: Build ARMv7 debug APK
-        working-directory: extracted/YouTube-Floating-Player-Pro
+
+      - name: Build ARMv7 APK
+        shell: bash
+        working-directory: ${{ steps.project.outputs.project_dir }}
         run: gradle --no-daemon assembleDebug
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          name: YouTube-Floating-Player-Pro-armeabi-v7a
-          path: extracted/YouTube-Floating-Player-Pro/app/build/outputs/apk/debug/app-debug.apk
+          name: Floating-Player-Pro-APK
+          path: ${{ steps.project.outputs.project_dir }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 30
